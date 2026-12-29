@@ -1,0 +1,395 @@
+diff --git a/pom.xml b/pom.xml
+index 8f04edb..ccc6212 100644
+--- a/pom.xml
++++ b/pom.xml
+@@ -12,7 +12,7 @@
+ 
+     <groupId>org.jenkins-ci.plugins</groupId>
+     <artifactId>list-git-branches-parameter</artifactId>
+-    <version>0.0.13</version>
++    <version>0.0.13.1-agent-1</version>
+ 
+     <packaging>hpi</packaging>
+     <name>List Git Branches Parameter PlugIn</name>
+diff --git a/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
+index af9fe54..03f3269 100644
+--- a/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
++++ b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
+@@ -13,6 +13,7 @@ import hudson.Util;
+ import hudson.cli.CLICommand;
+ import hudson.model.*;
+ import hudson.plugins.git.GitException;
++import hudson.plugins.git.GitTool;
+ import hudson.security.ACL;
+ import hudson.util.FormValidation;
+ import hudson.util.ListBoxModel;
+@@ -61,12 +62,13 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+     private SelectedValue selectedValue;
+     private Boolean quickFilterEnabled;
+     private String listSize;
++    private String agentNode;
+ 
+ 
+     @DataBoundConstructor
+     public ListGitBranchesParameterDefinition(String name, String description, String remoteURL, String credentialsId, String defaultValue,
+                                               SortMode sortMode, SelectedValue selectedValue, Boolean quickFilterEnabled,
+-                                              String type, String tagFilter, String branchFilter, String listSize) {
++                                              String type, String tagFilter, String branchFilter, String listSize, String agentNode) {
+         super(name, description);
+         this.remoteURL = remoteURL;
+         this.credentialsId = credentialsId;
+@@ -76,6 +78,7 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+         this.selectedValue = selectedValue;
+         this.quickFilterEnabled = quickFilterEnabled;
+         this.listSize = listSize;
++        this.agentNode = agentNode;
+ 
+         setType(type);
+         setTagFilter(tagFilter);
+@@ -214,6 +217,39 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+         this.remoteURL = remoteURL;
+     }
+ 
++    public String getAgentNode() {
++        return agentNode;
++    }
++
++    static Node resolveAgentNode(String nameOrLabel) {
++        String expr = Util.fixEmptyAndTrim(nameOrLabel);
++        if (expr == null) {
++            return null;
++        }
++        Jenkins jenkins = Jenkins.get();
++        Node byName = jenkins.getNode(expr);
++        if (byName != null && isOnlineAgent(byName)) {
++            return byName;
++        }
++        Label label = jenkins.getLabel(expr);
++        if (label != null) {
++            for (Node n : label.getNodes()) {
++                if (n == jenkins) {
++                    continue; // 排除 built-in master
++                }
++                if (isOnlineAgent(n)) {
++                    return n;
++                }
++            }
++        }
++        return null;
++    }
++
++    private static boolean isOnlineAgent(Node n) {
++        Computer c = n.toComputer();
++        return c != null && c.isOnline() && c.getChannel() != null && n.getRootPath() != null;
++    }
++
+     public String getListSize() {
+         return listSize == null ? DEFAULT_LIST_SIZE : listSize;
+     }
+@@ -345,8 +381,8 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+     @Nonnull
+     private Map<String, String> generateContents(Job job) throws IOException, InterruptedException {
+         Map<String, String> paramList = new LinkedHashMap<String, String>();
+-        GitClient gitClient = createGitClient(job);
+         try {
++            GitClient gitClient = createGitClient(job);
+             if (isTagType()) {
+                 Set<String> tagSet = getTag(gitClient, remoteURL);
+                 sortAndPutToParam(tagSet, paramList);
+@@ -373,17 +409,33 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+     }
+ 
+ 
+-    private GitClient createGitClient(Job job) throws IOException, InterruptedException {
+-        final Computer computer = Jenkins.get().toComputer();
+-        EnvVars env;
+-        if (computer != null) {
+-            env = computer.getEnvironment();
++    GitClient createGitClient(Job job) throws IOException, InterruptedException {
++        Git git;
++        if (Util.fixEmptyAndTrim(agentNode) != null) {
++            Node node = resolveAgentNode(agentNode);
++            if (node == null) {
++                throw new IOException("No online agent matches node/label: " + agentNode);
++            }
++            Computer computer = node.toComputer();
++            GitTool tool = GitTool.getDefaultInstallation();
++            if (tool != null) {
++                tool = tool.forNode(node, TaskListener.NULL);
++            }
++            String gitExe = tool != null ? tool.getGitExe() : "git";
++            git = Git.with(TaskListener.NULL, computer.getEnvironment())
++                    .in(node.getRootPath())
++                    .using(gitExe);
+         } else {
+-          env = null;
++            final Computer computer = Jenkins.get().toComputer();
++            EnvVars env;
++            if (computer != null) {
++                env = computer.getEnvironment();
++            } else {
++                env = null;
++            }
++            git = Git.with(TaskListener.NULL, env);
+         }
+ 
+-        Git git = Git.with(TaskListener.NULL, env);
+-
+         GitClient c = git.getClient();
+         List<StandardUsernameCredentials> urlCredentials = CredentialsProvider.lookupCredentials(
+                 StandardUsernameCredentials.class, job, ACL.SYSTEM, URIRequirementBuilder.fromUri(remoteURL).build()
+@@ -498,6 +550,23 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+             return items;
+         }
+ 
++        @org.kohsuke.stapler.verb.POST
++        public FormValidation doCheckAgentNode(@AncestorInPath Item context, @QueryParameter String value) {
++            boolean allowed = context == null
++                    ? Jenkins.get().hasPermission(Jenkins.ADMINISTER)
++                    : context.hasPermission(Item.EXTENDED_READ);
++            if (!allowed) {
++                return FormValidation.ok();
++            }
++            if (Util.fixEmptyAndTrim(value) == null) {
++                return FormValidation.ok();
++            }
++            if (resolveAgentNode(value) == null) {
++                return FormValidation.warning("No online agent matches node/label: " + value);
++            }
++            return FormValidation.ok();
++        }
++
+         public FormValidation doCheckBranchFilter(@QueryParameter String value) {
+             String errorMessage = "Invalid Branch Filter Pattern";
+             return validateRegularExpression(value, errorMessage);
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
+index ddeb7c7..ba6c77d 100644
+--- a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
+@@ -38,6 +38,9 @@
+     <f:entry title="${%parameter.credentials}" field="credentialsId">
+         <c:select checkMethod="post"/>
+     </f:entry>
++    <f:entry title="${%parameter.agent.node}" field="agentNode">
++        <f:textbox checkMethod="post"/>
++    </f:entry>
+     <f:entry title="${%parameter.type}" field="type">
+         <select name="type">
+             <j:choose>
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.properties b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.properties
+index 5dee601..ba54ca0 100644
+--- a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.properties
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.properties
+@@ -15,4 +15,6 @@ parameter.sort.mode=Sort Mode
+ parameter.selected.value=Selected Value
+ parameter.use.repository=Use repository
+ parameter.quick.filter=Quick Filter
+-parameter.list.size=List Size
+\ No newline at end of file
++parameter.list.size=List Size
++parameter.agent.node=Agent Node
++
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html
+new file mode 100644
+index 0000000..dcd6ec2
+--- /dev/null
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html
+@@ -0,0 +1,10 @@
++<div>
++    Agent node name or label on which <code>git ls-remote</code> is executed to load the branch/tag list.
++    The first online agent matching the node name (exact) or label is used.
++    Leave empty to run on the master (default, same as upstream behavior).
++    Use this when only agents can reach the git server's network.
++    <hr>
++    填写 agent 节点名或 label，分支/tag 列表将在该节点上执行 <code>git ls-remote</code> 加载。
++    先按节点名精确匹配，未命中再按 label 取第一台在线的 agent。
++    留空则在 master 上执行（默认，与上游行为一致）。适用于只有 agent 能访问 git 服务器网络的场景。
++</div>
+\ No newline at end of file
+diff --git a/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
+index 9e988fa..575c801 100644
+--- a/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
++++ b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
+@@ -1,5 +1,181 @@
+ package com.syhuang.hudson.plugins.listgitbranchesparameter;
+ 
++import hudson.model.FreeStyleProject;
++import hudson.model.ParametersDefinitionProperty;
++import hudson.slaves.DumbSlave;
++import hudson.util.ListBoxModel;
++import jenkins.model.Jenkins;
++import org.jenkinsci.plugins.gitclient.GitClient;
++import org.junit.Rule;
++import org.junit.Test;
++import org.jvnet.hudson.test.JenkinsRule;
++
++import java.io.File;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotEquals;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertSame;
++import static org.junit.Assert.assertTrue;
++
+ public class ListGitBranchesParameterDefinitionTest {
+ 
++    @Rule
++    public JenkinsRule j = new JenkinsRule();
++
++    private ListGitBranchesParameterDefinition newDef(String agentNode) {
++        // credentialsId 用空串（与真实表单提交一致）；0.0.13 原有代码 withId(null) 会 NPE
++        return new ListGitBranchesParameterDefinition(
++                "branch", null, null, "", null,
++                null, null, null, "PT_BRANCH", null, null, null, agentNode);
++    }
++
++    @Test
++    public void resolveByNodeName() throws Exception {
++        DumbSlave agent = j.createSlave("agent1", "labelA", null);
++        j.waitOnline(agent);
++        assertSame(agent, ListGitBranchesParameterDefinition.resolveAgentNode("agent1"));
++    }
++
++    @Test
++    public void resolveByLabelSkipsOffline() throws Exception {
++        DumbSlave off = j.createSlave("off1", "labelB", null);
++        j.waitOnline(off);
++        DumbSlave on = j.createSlave("on1", "labelB", null);
++        j.waitOnline(on);
++        off.toComputer().disconnect(null).get();
++        assertSame(on, ListGitBranchesParameterDefinition.resolveAgentNode("labelB"));
++    }
++
++    @Test
++    public void blankOrNullResolvesToNull() {
++        assertNull(ListGitBranchesParameterDefinition.resolveAgentNode(null));
++        assertNull(ListGitBranchesParameterDefinition.resolveAgentNode("   "));
++        assertNull(ListGitBranchesParameterDefinition.resolveAgentNode("no-such-node"));
++    }
++
++    @Test
++    public void labelDoesNotMatchBuiltinMaster() throws Exception {
++        j.jenkins.setLabelString("master-only");
++        assertNull(ListGitBranchesParameterDefinition.resolveAgentNode("master-only"));
++    }
++
++    @Test
++    public void oldJobXmlWithoutAgentNodeDeserializesToNull() {
++        ListGitBranchesParameterDefinition def = newDef(null);
++        String xml = Jenkins.XSTREAM2.toXML(def);
++        ListGitBranchesParameterDefinition back =
++                (ListGitBranchesParameterDefinition) Jenkins.XSTREAM2.fromXML(xml);
++        assertNull(back.getAgentNode());
++    }
++
++    @Test
++    public void remoteClientWhenAgentNodeSet() throws Exception {
++        DumbSlave agent = j.createSlave("git-agent", "git", null);
++        j.waitOnline(agent);
++        GitClient c = newDef("git-agent").createGitClient(null);
++        assertEquals("org.jenkinsci.plugins.gitclient.RemoteGitImpl", c.getClass().getName());
++    }
++
++    @Test
++    public void localClientWhenAgentNodeBlank() throws Exception {
++        GitClient c = newDef(null).createGitClient(null);
++        assertNotEquals("org.jenkinsci.plugins.gitclient.RemoteGitImpl", c.getClass().getName());
++    }
++
++    @Test
++    public void missingNodeErrorShownInDropdown() throws Exception {
++        FreeStyleProject p = j.createFreeStyleProject();
++        p.addProperty(new ParametersDefinitionProperty(newDef("no-such-node")));
++        ListBoxModel items = ((ListGitBranchesParameterDefinition)
++                p.getProperty(ParametersDefinitionProperty.class).getParameterDefinition("branch"))
++                .getDescriptor().doFillValueItems(p, "branch");
++        assertEquals(1, items.size());
++        assertTrue(items.get(0).value.contains("no-such-node"));
++    }
++
++    @Test
++    public void branchesLoadedViaAgent() throws Exception {
++        // JGit 建本地测试仓库：init + 空初始提交 + 建分支 feature/x
++        File repoDir = j.createTmpDir();
++        try (org.eclipse.jgit.api.Git git = org.eclipse.jgit.api.Git.init().setDirectory(repoDir).call()) {
++            git.commit().setMessage("init").setAuthor("t", "t@t").setSign(false).call();
++            git.branchCreate().setName("feature/x").call();
++        }
++        DumbSlave agent = j.createSlave("git-agent2", "git", null);
++        j.waitOnline(agent);
++        ListGitBranchesParameterDefinition def = newDef("git-agent2");
++        // 必须三斜杠 file://；File.toURI() 的单斜杠 file:/ 会被 git CLI 当成 scp 式 host:path
++        def.setRemoteURL("file://" + repoDir.getAbsolutePath());
++        // 捕获组剥离 refs/heads/ 前缀（默认 .* 无分组时保留全名，为 0.0.13 原有行为）
++        def.setBranchFilter("refs/heads/(.*)");
++        FreeStyleProject p = j.createFreeStyleProject();
++        p.addProperty(new ParametersDefinitionProperty(def));
++        ListBoxModel items = def.getDescriptor().doFillValueItems(p, "branch");
++        java.util.List<String> values = new java.util.ArrayList<>();
++        for (ListBoxModel.Option o : items) {
++            values.add(o.value);
++        }
++        assertTrue("dropdown=" + values, values.contains("feature/x"));
++    }
++
++    @Test
++    public void credentialsForwardedToRemoteClient() throws Exception {
++        DumbSlave agent = j.createSlave("git-agent3", "git", null);
++        j.waitOnline(agent);
++        com.cloudbees.plugins.credentials.SystemCredentialsProvider.getInstance().getCredentials().add(
++                new com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl(
++                        com.cloudbees.plugins.credentials.CredentialsScope.GLOBAL, "cred1", "d", "u", "p"));
++        // credentialsId 无 setter：用 13 参构造器直接建，credentialsId="cred1"，其余同 newDef
++        ListGitBranchesParameterDefinition defWithCreds = new ListGitBranchesParameterDefinition(
++                "branch", null, "https://example.invalid/repo.git", "cred1", null,
++                null, null, null, "PT_BRANCH", null, null, null, "git-agent3");
++        GitClient c = defWithCreds.createGitClient(null); // 不抛异常即通过
++        assertEquals("org.jenkinsci.plugins.gitclient.RemoteGitImpl", c.getClass().getName());
++    }
++
++    @Test
++    public void agentNodeFormValidation() throws Exception {
++        ListGitBranchesParameterDefinition.DescriptorImpl d = newDef(null).getDescriptor();
++        FreeStyleProject p = j.createFreeStyleProject();
++        assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(p, "").kind);
++        assertEquals(hudson.util.FormValidation.Kind.WARNING, d.doCheckAgentNode(p, "no-such-node").kind);
++        DumbSlave agent = j.createSlave("ui-agent", "ui", null);
++        j.waitOnline(agent);
++        assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(p, "ui-agent").kind);
++    }
++
++    @Test
++    public void agentNodeValidationRequiresPermission() throws Exception {
++        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
++        j.jenkins.setAuthorizationStrategy(new org.jvnet.hudson.test.MockAuthorizationStrategy()
++                .grant(jenkins.model.Jenkins.ADMINISTER).everywhere().to("admin")
++                .grant(jenkins.model.Jenkins.READ).everywhere().to("reader"));
++        FreeStyleProject p = j.createFreeStyleProject();
++        ListGitBranchesParameterDefinition.DescriptorImpl d = newDef(null).getDescriptor();
++        // 仅 Overall/Read 的用户不得借校验探测节点信息：一律返回 OK，不泄露匹配结果
++        try (hudson.security.ACLContext ignored = hudson.security.ACL.as2(
++                hudson.model.User.get("reader").impersonate2())) {
++            assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(p, "no-such-node").kind);
++            assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(null, "no-such-node").kind);
++        }
++        try (hudson.security.ACLContext ignored = hudson.security.ACL.as2(
++                hudson.model.User.get("admin").impersonate2())) {
++            assertEquals(hudson.util.FormValidation.Kind.WARNING, d.doCheckAgentNode(p, "no-such-node").kind);
++            assertEquals(hudson.util.FormValidation.Kind.WARNING, d.doCheckAgentNode(null, "no-such-node").kind);
++        }
++    }
++
++    @Test
++    public void deliveryVersionSortsAboveUpstream() throws Exception {
++        // 版本号必须排序高于上游 0.0.13，否则更新中心会把上游当"升级"覆盖 fork
++        String pom = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("pom.xml")),
++                java.nio.charset.StandardCharsets.UTF_8);
++        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
++                "<artifactId>list-git-branches-parameter</artifactId>\\s*<version>([^<]+)</version>").matcher(pom);
++        assertTrue("project version not found in pom", m.find());
++        String version = m.group(1);
++        assertTrue(version + " must sort above 0.0.13",
++                new hudson.util.VersionNumber(version).compareTo(new hudson.util.VersionNumber("0.0.13")) > 0);
++    }
+ }
+\ No newline at end of file
