@@ -12,7 +12,7 @@
 ```text
 upstream tag:    list-git-branches-parameter-0.0.13
 upstream commit: 70561f3e9eca160af3d8e7083eab319ffc196266
-plugin version:  0.0.13.1-agent-1
+plugin version:  0.0.13.1-agent-2
 Jenkins baseline: 2.346.3
 ```
 
@@ -46,7 +46,7 @@ export JAVA_HOME="$(brew --prefix openjdk@11)/libexec/openjdk.jdk/Contents/Home"
 脚本会运行全部测试，成功后生成：
 
 ```text
-dist/list-git-branches-parameter-0.0.13.1-agent-1.hpi
+dist/list-git-branches-parameter-0.0.13.1-agent-2.hpi
 ```
 
 下载的 upstream 源码和 Maven 输出位于 `.build/`，不会提交到仓库。
@@ -56,7 +56,21 @@ dist/list-git-branches-parameter-0.0.13.1-agent-1.hpi
 1. 打开 **Manage Jenkins → Plugins → Advanced settings**。
 2. 在 **Upload Plugin** 区域选择 `dist/` 中的 HPI。
 3. 点击 **Upload**，安装完成后按提示重启 Jenkins。
-4. 在参数配置的 **Agent Node** 中填写节点名或 label；留空时仍在 Jenkins built-in node（原 master）上执行，行为与 upstream `0.0.13` 一致。
+4. 在参数配置的 **Agent Node** 中选择或填写节点名/label；留空时继承全局默认，全局也为空时在 Jenkins built-in node（原 master）上执行。
+
+## 全局 Agent Node
+
+在 **Manage Jenkins → System → List Git Branches Parameter** 中设置 **Default Agent Node**，可让所有未单独指定节点的分支参数统一从该节点加载。
+
+优先级如下：
+
+1. 参数自身的 **Agent Node** 非空：使用参数配置。
+2. 参数留空：使用全局 **Default Agent Node**。
+3. 两者都为空：在 built-in node 上执行，行为与 upstream `0.0.13` 一致。
+
+节点输入框是可输入的下拉框，会列出所有 agent 节点名和可用的 label，也可以继续手工输入。需要让某个作业忽略全局配置、强制在 built-in node 执行时，在参数的 **Agent Node** 中填写保留值 `(built-in)`。
+
+如果明确配置的节点不存在或没有在线，分支列表会显示错误，不会自动回退到 built-in node。
 
 ## GitHub Actions
 
@@ -65,8 +79,8 @@ dist/list-git-branches-parameter-0.0.13.1-agent-1.hpi
 - 推送与 `PLUGIN_VERSION` 完全一致的 tag，例如：
 
   ```bash
-  git tag v0.0.13.1-agent-1
-  git push origin v0.0.13.1-agent-1
+  git tag v0.0.13.1-agent-2
+  git push origin v0.0.13.1-agent-2
   ```
 
   构建成功后会创建 GitHub Release 并上传 HPI；若 Release 已存在，则覆盖上传同名资产。

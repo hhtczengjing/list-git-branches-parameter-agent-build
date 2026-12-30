@@ -1,5 +1,5 @@
 diff --git a/pom.xml b/pom.xml
-index 8f04edb..ccc6212 100644
+index 8f04edb..74b9623 100644
 --- a/pom.xml
 +++ b/pom.xml
 @@ -12,7 +12,7 @@
@@ -7,23 +7,89 @@ index 8f04edb..ccc6212 100644
      <groupId>org.jenkins-ci.plugins</groupId>
      <artifactId>list-git-branches-parameter</artifactId>
 -    <version>0.0.13</version>
-+    <version>0.0.13.1-agent-1</version>
++    <version>0.0.13.1-agent-2</version>
  
      <packaging>hpi</packaging>
      <name>List Git Branches Parameter PlugIn</name>
+diff --git a/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration.java b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration.java
+new file mode 100644
+index 0000000..594e9f6
+--- /dev/null
++++ b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration.java
+@@ -0,0 +1,50 @@
++package com.syhuang.hudson.plugins.listgitbranchesparameter;
++
++import hudson.Extension;
++import hudson.model.Descriptor;
++import hudson.util.ComboBoxModel;
++import hudson.util.FormValidation;
++import jenkins.model.GlobalConfiguration;
++import jenkins.model.Jenkins;
++import net.sf.json.JSONObject;
++import org.kohsuke.stapler.QueryParameter;
++import org.kohsuke.stapler.StaplerRequest;
++
++@Extension
++public class AgentNodeGlobalConfiguration extends GlobalConfiguration {
++    private String agentNode;
++
++    public AgentNodeGlobalConfiguration() {
++        load();
++    }
++
++    public static AgentNodeGlobalConfiguration get() {
++        return GlobalConfiguration.all().get(AgentNodeGlobalConfiguration.class);
++    }
++
++    public String getAgentNode() {
++        return agentNode;
++    }
++
++    public void setAgentNode(String agentNode) {
++        this.agentNode = agentNode;
++    }
++
++    @Override
++    public boolean configure(StaplerRequest req, JSONObject json) throws Descriptor.FormException {
++        req.bindJSON(this, json);
++        save();
++        return true;
++    }
++
++    public ComboBoxModel doFillAgentNodeItems() {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        return ListGitBranchesParameterDefinition.getAgentNodeItems(false);
++    }
++
++    @org.kohsuke.stapler.verb.POST
++    public FormValidation doCheckAgentNode(@QueryParameter String value) {
++        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
++        return ListGitBranchesParameterDefinition.validateAgentNode(value);
++    }
++}
 diff --git a/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
-index af9fe54..03f3269 100644
+index af9fe54..dcbdbed 100644
 --- a/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
 +++ b/src/main/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition.java
-@@ -13,6 +13,7 @@ import hudson.Util;
+@@ -13,7 +13,9 @@ import hudson.Util;
  import hudson.cli.CLICommand;
  import hudson.model.*;
  import hudson.plugins.git.GitException;
 +import hudson.plugins.git.GitTool;
  import hudson.security.ACL;
++import hudson.util.ComboBoxModel;
  import hudson.util.FormValidation;
  import hudson.util.ListBoxModel;
-@@ -61,12 +62,13 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+ import jenkins.model.Jenkins;
+@@ -47,6 +49,7 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+     private static final String PARAMETER_TYPE_TAG_BRANCH = "PT_BRANCH_TAG";
+     private static final String EMPTY_JOB_NAME = "EMPTY_JOB_NAME";
+     private static final String DEFAULT_LIST_SIZE = "5";
++    static final String BUILTIN_AGENT_NODE = "(built-in)";
+     private static final String REFS_TAGS_PATTERN = ".*refs/tags/";
+     private static final String REFS_HEADS_PATTERN = ".*refs/heads/";
+     private static final Logger LOGGER = Logger.getLogger(ListGitBranchesParameterDefinition.class.getName());
+@@ -61,12 +64,13 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
      private SelectedValue selectedValue;
      private Boolean quickFilterEnabled;
      private String listSize;
@@ -38,7 +104,7 @@ index af9fe54..03f3269 100644
          super(name, description);
          this.remoteURL = remoteURL;
          this.credentialsId = credentialsId;
-@@ -76,6 +78,7 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+@@ -76,6 +80,7 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
          this.selectedValue = selectedValue;
          this.quickFilterEnabled = quickFilterEnabled;
          this.listSize = listSize;
@@ -46,12 +112,33 @@ index af9fe54..03f3269 100644
  
          setType(type);
          setTagFilter(tagFilter);
-@@ -214,6 +217,39 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+@@ -214,6 +219,99 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
          this.remoteURL = remoteURL;
      }
  
 +    public String getAgentNode() {
 +        return agentNode;
++    }
++
++    String getEffectiveAgentNode() {
++        String globalAgentNode = null;
++        AgentNodeGlobalConfiguration global = AgentNodeGlobalConfiguration.get();
++        if (global != null) {
++            globalAgentNode = global.getAgentNode();
++        }
++        return resolveEffectiveAgentNode(agentNode, globalAgentNode);
++    }
++
++    static String resolveEffectiveAgentNode(String projectNode, String globalNode) {
++        String effective = Util.fixEmptyAndTrim(projectNode);
++        if (effective == null) {
++            effective = Util.fixEmptyAndTrim(globalNode);
++        }
++        return effective;
++    }
++
++    static boolean isBuiltinAgentNode(String value) {
++        return BUILTIN_AGENT_NODE.equalsIgnoreCase(Util.fixEmptyAndTrim(value));
 +    }
 +
 +    static Node resolveAgentNode(String nameOrLabel) {
@@ -83,10 +170,49 @@ index af9fe54..03f3269 100644
 +        return c != null && c.isOnline() && c.getChannel() != null && n.getRootPath() != null;
 +    }
 +
++    static ComboBoxModel getAgentNodeItems(boolean includeBuiltin) {
++        TreeSet<String> names = new TreeSet<>();
++        Jenkins jenkins = Jenkins.get();
++        for (Node node : jenkins.getNodes()) {
++            names.add(node.getNodeName());
++        }
++        for (Label label : jenkins.getLabels()) {
++            for (Node node : label.getNodes()) {
++                if (node != jenkins) {
++                    names.add(label.getName());
++                    break;
++                }
++            }
++        }
++        ComboBoxModel items = new ComboBoxModel();
++        if (includeBuiltin) {
++            items.add(BUILTIN_AGENT_NODE);
++        }
++        items.addAll(names);
++        return items;
++    }
++
++    static FormValidation validateAgentNode(String value) {
++        String expr = Util.fixEmptyAndTrim(value);
++        if (expr == null || isBuiltinAgentNode(expr)) {
++            return FormValidation.ok();
++        }
++        if (resolveAgentNode(expr) == null) {
++            return FormValidation.warning("No online agent matches node/label: " + expr);
++        }
++        return FormValidation.ok();
++    }
++
++    private static boolean canViewAgentNodes(Item context) {
++        return context == null
++                ? Jenkins.get().hasPermission(Jenkins.ADMINISTER)
++                : context.hasPermission(Item.EXTENDED_READ);
++    }
++
      public String getListSize() {
          return listSize == null ? DEFAULT_LIST_SIZE : listSize;
      }
-@@ -345,8 +381,8 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+@@ -345,8 +443,8 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
      @Nonnull
      private Map<String, String> generateContents(Job job) throws IOException, InterruptedException {
          Map<String, String> paramList = new LinkedHashMap<String, String>();
@@ -96,7 +222,7 @@ index af9fe54..03f3269 100644
              if (isTagType()) {
                  Set<String> tagSet = getTag(gitClient, remoteURL);
                  sortAndPutToParam(tagSet, paramList);
-@@ -373,17 +409,33 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+@@ -373,17 +471,34 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
      }
  
  
@@ -107,10 +233,11 @@ index af9fe54..03f3269 100644
 -            env = computer.getEnvironment();
 +    GitClient createGitClient(Job job) throws IOException, InterruptedException {
 +        Git git;
-+        if (Util.fixEmptyAndTrim(agentNode) != null) {
-+            Node node = resolveAgentNode(agentNode);
++        String nodeSpec = getEffectiveAgentNode();
++        if (nodeSpec != null && !isBuiltinAgentNode(nodeSpec)) {
++            Node node = resolveAgentNode(nodeSpec);
 +            if (node == null) {
-+                throw new IOException("No online agent matches node/label: " + agentNode);
++                throw new IOException("No online agent matches node/label: " + nodeSpec);
 +            }
 +            Computer computer = node.toComputer();
 +            GitTool tool = GitTool.getDefaultInstallation();
@@ -138,32 +265,70 @@ index af9fe54..03f3269 100644
          GitClient c = git.getClient();
          List<StandardUsernameCredentials> urlCredentials = CredentialsProvider.lookupCredentials(
                  StandardUsernameCredentials.class, job, ACL.SYSTEM, URIRequirementBuilder.fromUri(remoteURL).build()
-@@ -498,6 +550,23 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
+@@ -498,6 +613,21 @@ public class ListGitBranchesParameterDefinition extends ParameterDefinition impl
              return items;
          }
  
++        public ComboBoxModel doFillAgentNodeItems(@AncestorInPath Item context) {
++            if (!canViewAgentNodes(context)) {
++                return new ComboBoxModel();
++            }
++            return getAgentNodeItems(true);
++        }
++
 +        @org.kohsuke.stapler.verb.POST
 +        public FormValidation doCheckAgentNode(@AncestorInPath Item context, @QueryParameter String value) {
-+            boolean allowed = context == null
-+                    ? Jenkins.get().hasPermission(Jenkins.ADMINISTER)
-+                    : context.hasPermission(Item.EXTENDED_READ);
-+            if (!allowed) {
++            if (!canViewAgentNodes(context)) {
 +                return FormValidation.ok();
 +            }
-+            if (Util.fixEmptyAndTrim(value) == null) {
-+                return FormValidation.ok();
-+            }
-+            if (resolveAgentNode(value) == null) {
-+                return FormValidation.warning("No online agent matches node/label: " + value);
-+            }
-+            return FormValidation.ok();
++            return validateAgentNode(value);
 +        }
 +
          public FormValidation doCheckBranchFilter(@QueryParameter String value) {
              String errorMessage = "Invalid Branch Filter Pattern";
              return validateRegularExpression(value, errorMessage);
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.jelly b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.jelly
+new file mode 100644
+index 0000000..14434ab
+--- /dev/null
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.jelly
+@@ -0,0 +1,8 @@
++<?jelly escape-by-default='true'?>
++<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
++    <f:section title="${%global.section.title}">
++        <f:entry title="${%parameter.agent.node}" field="agentNode">
++            <f:combobox checkMethod="post"/>
++        </f:entry>
++    </f:section>
++</j:jelly>
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.properties b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.properties
+new file mode 100644
+index 0000000..b9a0ca9
+--- /dev/null
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/config.properties
+@@ -0,0 +1,2 @@
++global.section.title=List Git Branches Parameter
++parameter.agent.node=Default Agent Node
+diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/help-agentNode.html b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/help-agentNode.html
+new file mode 100644
+index 0000000..d8c1851
+--- /dev/null
++++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfiguration/help-agentNode.html
+@@ -0,0 +1,12 @@
++<div>
++    Default agent node name or label used by branch parameters whose own Agent Node field is empty.
++    An exact node name is tried first, then the first online agent matching the label.
++    Leave empty when no global default is needed; empty project values then run on the built-in node.
++    A value configured on an individual parameter always takes precedence over this global default,
++    and <code>(built-in)</code> on the parameter forces the built-in node.
++    <hr>
++    全局默认 agent 节点名或 label。项目参数自身的 Agent Node 为空时使用该配置。
++    先按节点名精确匹配，未命中再按 label 取第一台在线的 agent。
++    留空表示不设置全局默认，此时项目留空会在 built-in 节点执行。
++    项目参数自身填写的值优先于本全局配置；项目中填写 <code>(built-in)</code> 可强制使用 built-in 节点。
++</div>
 diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
-index ddeb7c7..ba6c77d 100644
+index ddeb7c7..90573ae 100644
 --- a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
 +++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/config.jelly
 @@ -38,6 +38,9 @@
@@ -171,7 +336,7 @@ index ddeb7c7..ba6c77d 100644
          <c:select checkMethod="post"/>
      </f:entry>
 +    <f:entry title="${%parameter.agent.node}" field="agentNode">
-+        <f:textbox checkMethod="post"/>
++        <f:combobox checkMethod="post"/>
 +    </f:entry>
      <f:entry title="${%parameter.type}" field="type">
          <select name="type">
@@ -191,31 +356,113 @@ index 5dee601..ba54ca0 100644
 +
 diff --git a/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html
 new file mode 100644
-index 0000000..dcd6ec2
+index 0000000..890d10b
 --- /dev/null
 +++ b/src/main/resources/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinition/help-agentNode.html
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,17 @@
 +<div>
 +    Agent node name or label on which <code>git ls-remote</code> is executed to load the branch/tag list.
-+    The first online agent matching the node name (exact) or label is used.
-+    Leave empty to run on the master (default, same as upstream behavior).
++    An exact node name is tried first, then the first online agent matching the label.
++    Leave empty to inherit the global default; if that is also empty, the built-in node is used.
++    Enter <code>(built-in)</code> to ignore the global default and force the built-in node.
++    This value is reserved; an agent node or label with that name cannot be used by this parameter.
++    Only an online agent with a connected channel and a writable root path is selected.
 +    Use this when only agents can reach the git server's network.
 +    <hr>
 +    填写 agent 节点名或 label，分支/tag 列表将在该节点上执行 <code>git ls-remote</code> 加载。
 +    先按节点名精确匹配，未命中再按 label 取第一台在线的 agent。
-+    留空则在 master 上执行（默认，与上游行为一致）。适用于只有 agent 能访问 git 服务器网络的场景。
++    留空则继承全局默认节点；全局也为空时在 built-in 节点执行。
++    输入 <code>(built-in)</code> 可忽略全局配置并强制使用 built-in 节点；该值是保留值，
++    名为 <code>(built-in)</code> 的节点或 label 无法用于此参数。
++    只有在线、channel 已连接且根路径可用的 agent 才会被选中。
++    适用于只有 agent 能访问 git 服务器网络的场景。
 +</div>
-\ No newline at end of file
+diff --git a/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfigurationTest.java b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfigurationTest.java
+new file mode 100644
+index 0000000..82c7bee
+--- /dev/null
++++ b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/AgentNodeGlobalConfigurationTest.java
+@@ -0,0 +1,69 @@
++package com.syhuang.hudson.plugins.listgitbranchesparameter;
++
++import com.gargoylesoftware.htmlunit.html.HtmlForm;
++import com.gargoylesoftware.htmlunit.html.HtmlPage;
++import hudson.util.ComboBoxModel;
++import jenkins.model.Jenkins;
++import org.junit.Rule;
++import org.junit.Test;
++import org.jvnet.hudson.test.JenkinsRule;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.fail;
++
++public class AgentNodeGlobalConfigurationTest {
++
++    @Rule
++    public JenkinsRule j = new JenkinsRule();
++
++    @Test
++    public void savesAndReloadsAgentNode() {
++        AgentNodeGlobalConfiguration original = AgentNodeGlobalConfiguration.get();
++        original.setAgentNode("global-agent");
++        original.save();
++        assertEquals("global-agent", new AgentNodeGlobalConfiguration().getAgentNode());
++        original.setAgentNode(null);
++        original.save();
++    }
++
++    @Test
++    public void globalConfigPageBindsAgentNode() throws Exception {
++        AgentNodeGlobalConfiguration global = AgentNodeGlobalConfiguration.get();
++        global.setAgentNode(null);
++        HtmlPage page = j.createWebClient().goTo("configure");
++        HtmlForm form = page.getFormByName("config");
++        form.getInputByName("_.agentNode").setValueAttribute("global-agent");
++        j.submit(form);
++        assertEquals("global-agent", global.getAgentNode());
++    }
++
++    @Test
++    public void globalSuggestionsExcludeBuiltinToken() {
++        ComboBoxModel items = AgentNodeGlobalConfiguration.get().doFillAgentNodeItems();
++        assertFalse(items.contains(ListGitBranchesParameterDefinition.BUILTIN_AGENT_NODE));
++    }
++
++    @Test
++    public void globalEndpointsRequireAdmin() {
++        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
++        j.jenkins.setAuthorizationStrategy(new org.jvnet.hudson.test.MockAuthorizationStrategy()
++                .grant(Jenkins.ADMINISTER).everywhere().to("admin")
++                .grant(Jenkins.READ).everywhere().to("reader"));
++        try (hudson.security.ACLContext ignored = hudson.security.ACL.as2(
++                hudson.model.User.get("reader").impersonate2())) {
++            try {
++                AgentNodeGlobalConfiguration.get().doFillAgentNodeItems();
++                fail("fill should require admin");
++            } catch (org.springframework.security.access.AccessDeniedException expected) {
++                // expected
++            }
++            try {
++                AgentNodeGlobalConfiguration.get().doCheckAgentNode("anything");
++                fail("check should require admin");
++            } catch (org.springframework.security.access.AccessDeniedException expected) {
++                // expected
++            }
++        }
++    }
++}
 diff --git a/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
-index 9e988fa..575c801 100644
+index 9e988fa..b5bc738 100644
 --- a/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
 +++ b/src/test/java/com/syhuang/hudson/plugins/listgitbranchesparameter/ListGitBranchesParameterDefinitionTest.java
-@@ -1,5 +1,181 @@
+@@ -1,5 +1,295 @@
  package com.syhuang.hudson.plugins.listgitbranchesparameter;
  
 +import hudson.model.FreeStyleProject;
 +import hudson.model.ParametersDefinitionProperty;
 +import hudson.slaves.DumbSlave;
++import hudson.util.ComboBoxModel;
 +import hudson.util.ListBoxModel;
 +import jenkins.model.Jenkins;
 +import org.jenkinsci.plugins.gitclient.GitClient;
@@ -224,12 +471,16 @@ index 9e988fa..575c801 100644
 +import org.jvnet.hudson.test.JenkinsRule;
 +
 +import java.io.File;
++import java.io.IOException;
 +
 +import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
 +import static org.junit.Assert.assertNotEquals;
++import static org.junit.Assert.assertNotNull;
 +import static org.junit.Assert.assertNull;
 +import static org.junit.Assert.assertSame;
 +import static org.junit.Assert.assertTrue;
++import static org.junit.Assert.fail;
 +
  public class ListGitBranchesParameterDefinitionTest {
  
@@ -371,11 +622,120 @@ index 9e988fa..575c801 100644
 +                hudson.model.User.get("reader").impersonate2())) {
 +            assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(p, "no-such-node").kind);
 +            assertEquals(hudson.util.FormValidation.Kind.OK, d.doCheckAgentNode(null, "no-such-node").kind);
++            assertTrue(d.doFillAgentNodeItems(p).isEmpty());
++            assertTrue(d.doFillAgentNodeItems(null).isEmpty());
 +        }
 +        try (hudson.security.ACLContext ignored = hudson.security.ACL.as2(
 +                hudson.model.User.get("admin").impersonate2())) {
 +            assertEquals(hudson.util.FormValidation.Kind.WARNING, d.doCheckAgentNode(p, "no-such-node").kind);
 +            assertEquals(hudson.util.FormValidation.Kind.WARNING, d.doCheckAgentNode(null, "no-such-node").kind);
++            assertFalse(d.doFillAgentNodeItems(p).isEmpty());
++            assertFalse(d.doFillAgentNodeItems(null).isEmpty());
++        }
++    }
++
++    @Test
++    public void effectiveNodePrefersProjectThenGlobal() {
++        assertEquals("project-agent",
++                ListGitBranchesParameterDefinition.resolveEffectiveAgentNode(" project-agent ", "global-agent"));
++        assertEquals("global-agent",
++                ListGitBranchesParameterDefinition.resolveEffectiveAgentNode("  ", " global-agent "));
++        assertNull(ListGitBranchesParameterDefinition.resolveEffectiveAgentNode(null, "  "));
++    }
++
++    @Test
++    public void builtinTokenIsCaseInsensitive() {
++        assertTrue(ListGitBranchesParameterDefinition.isBuiltinAgentNode(" (BUILT-IN) "));
++        assertFalse(ListGitBranchesParameterDefinition.isBuiltinAgentNode("agent1"));
++        assertFalse(ListGitBranchesParameterDefinition.isBuiltinAgentNode(null));
++    }
++
++    @Test
++    public void globalNodeUsedAndBuiltinOverridesIt() throws Exception {
++        DumbSlave agent = j.createSlave("global-agent", "global-label", null);
++        j.waitOnline(agent);
++        AgentNodeGlobalConfiguration global = AgentNodeGlobalConfiguration.get();
++        global.setAgentNode("global-agent");
++        try {
++            assertEquals("global-agent", newDef(null).getEffectiveAgentNode());
++            assertEquals("(built-in)", newDef("(built-in)").getEffectiveAgentNode());
++            assertEquals("project-agent", newDef(" project-agent ").getEffectiveAgentNode());
++        } finally {
++            global.setAgentNode(null);
++        }
++    }
++
++    @Test
++    public void missingGlobalNodeFailsInsteadOfUsingBuiltin() throws Exception {
++        AgentNodeGlobalConfiguration global = AgentNodeGlobalConfiguration.get();
++        global.setAgentNode("deleted-node");
++        try {
++            newDef(null).createGitClient(null);
++            fail("expected IOException");
++        } catch (IOException e) {
++            assertTrue(e.getMessage().contains("deleted-node"));
++        } finally {
++            global.setAgentNode(null);
++        }
++    }
++
++    @Test
++    public void agentNodeSuggestionsContainAllAgentNamesAndUsableLabels() throws Exception {
++        j.createSlave("agent-z", "label-z", null);
++        j.createSlave("agent-a", "label-a", null);
++        ComboBoxModel items = newDef(null).getDescriptor().doFillAgentNodeItems(j.createFreeStyleProject());
++        assertEquals(ListGitBranchesParameterDefinition.BUILTIN_AGENT_NODE, items.get(0));
++        assertTrue(items.contains("agent-a"));
++        assertTrue(items.contains("agent-z"));
++        assertTrue(items.contains("label-a"));
++        assertTrue(items.contains("label-z"));
++        assertEquals(1, java.util.Collections.frequency(items, "label-z"));
++        assertTrue(items.indexOf("agent-a") < items.indexOf("agent-z"));
++    }
++
++    @Test
++    public void builtinOnlyLabelIsNotSuggested() throws Exception {
++        j.jenkins.setLabelString("builtin-only");
++        ComboBoxModel items = newDef(null).getDescriptor().doFillAgentNodeItems(j.createFreeStyleProject());
++        assertFalse(items.contains("builtin-only"));
++    }
++
++    @Test
++    public void staleNodeValueStillValidatesAsWarning() throws Exception {
++        assertEquals(hudson.util.FormValidation.Kind.WARNING,
++                newDef(null).getDescriptor().doCheckAgentNode(j.createFreeStyleProject(), "deleted-node").kind);
++    }
++
++    @Test
++    public void jobConfigPageRoundtripsAgentNodeCombobox() throws Exception {
++        FreeStyleProject p = j.createFreeStyleProject();
++        p.addProperty(new ParametersDefinitionProperty(newDef("(built-in)")));
++        j.configRoundtrip(p);
++        FreeStyleProject reloaded = j.jenkins.getItemByFullName(p.getFullName(), FreeStyleProject.class);
++        ListGitBranchesParameterDefinition def = (ListGitBranchesParameterDefinition)
++                reloaded.getProperty(ParametersDefinitionProperty.class).getParameterDefinition("branch");
++        assertEquals("(built-in)", def.getAgentNode());
++    }
++
++    @Test
++    public void staleAgentNodeValueSurvivesConfigRoundtrip() throws Exception {
++        FreeStyleProject p = j.createFreeStyleProject();
++        p.addProperty(new ParametersDefinitionProperty(newDef("deleted-node")));
++        j.configRoundtrip(p);
++        FreeStyleProject reloaded = j.jenkins.getItemByFullName(p.getFullName(), FreeStyleProject.class);
++        ListGitBranchesParameterDefinition def = (ListGitBranchesParameterDefinition)
++                reloaded.getProperty(ParametersDefinitionProperty.class).getParameterDefinition("branch");
++        assertEquals("deleted-node", def.getAgentNode());
++    }
++
++    @Test
++    public void agentNodeHelpDocumentsReservedNameCollision() throws Exception {
++        try (java.io.InputStream in = getClass().getResourceAsStream(
++                "ListGitBranchesParameterDefinition/help-agentNode.html")) {
++            assertNotNull("help-agentNode.html not found", in);
++            String html = org.apache.commons.io.IOUtils.toString(in, java.nio.charset.StandardCharsets.UTF_8);
++            assertTrue(html.contains("reserved"));
++            assertTrue(html.contains("保留值"));
 +        }
 +    }
 +
